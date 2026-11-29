@@ -467,14 +467,15 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 Definido en [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 - **Disparadores:** `push` y `pull_request` hacia `main`, y `workflow_dispatch`.
-- **Concurrencia:** un grupo por workflow y rama; solo se cancelan las ejecuciones en curso de pull requests.
+- **Concurrencia:** en pull requests y ejecuciones manuales hay un grupo por workflow y rama, y solo se cancelan las ejecuciones en curso de pull requests. Cada `push` usa un grupo propio, para que un despliegue pendiente de aprobación no bloquee las ejecuciones posteriores (ver [sección 5](#5-despliegue-y-entrega-continua-cd)).
 - **Entorno y permisos:** `HUSKY=0` (los hooks no se instalan en CI) y `permissions: contents: read`.
 
 | Job | Depende de | Qué hace |
 | :--- | :--- | :--- |
-| `format` | — | `mvn -B -ntp spotless:check` |
+| `format` | — | `mvn -B -ntp spotless:check` y `shellcheck deploy/deploy.sh` |
 | `build-test` | `format` | `mvn -B -ntp verify` (unit + IT + JaCoCo) y análisis de SonarCloud (`sonar-maven-plugin:sonar`) |
 | `contract-tests` | `format` | Pact consumer, luego `git diff --exit-code -- pacts/` (el contrato generado debe coincidir con el versionado) y finalmente Pact provider |
+| `cd` | `build-test`, `contract-tests` | Solo en `push` a `main` del repositorio original: llama a [`cd.yml`](.github/workflows/cd.yml) |
 
 `build-test` y `contract-tests` se ejecutan en paralelo.
 
@@ -515,3 +516,74 @@ Artefactos versionados en el repositorio:
 - [`project/*-rules.md`](project/): reglas de pruebas unitarias, de integración y de contrato.
 
 El plan de la actividad de CI está en [`docs/actividad-ci-plan.md`](docs/actividad-ci-plan.md).
+
+---
+
+## 5. Despliegue y Entrega Continua (CD)
+
+Despliegue de demostración en un único servidor: aplicación y MySQL con Docker Compose, sin Kafka ni Eureka.
+
+### 5.1 Flujo
+
+Con un `push` a `main`, y solo si `build-test` y `contract-tests` terminan bien, [`cd.yml`](.github/workflows/cd.yml) ejecuta:
+
+1. **`publish`:** construye la imagen y la publica en Docker Hub con un único tag, el SHA completo del commit (`alv641/ms-catering-subscription:<sha>`); no publica `latest`.
+2. **`deploy`** (environment `production`): espera la aprobación, comprueba que el commit siga siendo la cabeza de `main` (si no, termina con un aviso y no despliega), copia por SSH [`docker-compose.prod.yml`](deploy/docker-compose.prod.yml) y [`deploy.sh`](deploy/deploy.sh), ejecuta `./deploy.sh <sha>` y hace una prueba de humo sobre `/actuator/health`.
+
+`deploy.sh` descarga la imagen, actualiza la aplicación, verifica su salud y la imagen en ejecución, y solo entonces actualiza `APP_IMAGE` en `.env` y añade una línea a `deploy-history.log`. Si falla, vuelve a la imagen anterior. Tras un despliegue correcto elimina las demás imágenes locales de este repositorio (conserva la nueva y la anterior) y ejecuta `docker image prune -f`, que borra las imágenes sin tag de todo el host. Nunca elimina volúmenes.
+
+| Código de salida | Significado |
+| :--- | :--- |
+| `0` | La nueva imagen está en ejecución y sana |
+| `1` | El despliegue falló y la imagen anterior se restauró, o falló antes de modificar la aplicación |
+| `2` | Uso incorrecto o precondición no cumplida; no se modificó nada |
+| `3` | El despliegue y el rollback fallaron (o no había imagen anterior); requiere intervención manual |
+| `75` | Hay otro despliegue en curso |
+
+`GET /actuator/info` indica la imagen desplegada.
+
+### 5.2 Configuración manual
+
+Debe completarse **antes** de integrar el workflow en `main`: si el environment `production` no existe, GitHub lo crea sin reglas de protección.
+
+**Docker Hub:** crear un access token con permisos de lectura y escritura sobre `alv641/ms-catering-subscription`. El servidor debe poder descargar esa imagen (repositorio público o sesión iniciada con `docker login`).
+
+**GitHub, nivel de repositorio** (*Settings > Secrets and variables > Actions*):
+
+| Tipo | Nombre | Valor |
+| :--- | :--- | :--- |
+| Secret | `DOCKERHUB_TOKEN` | Access token de Docker Hub |
+| Variable | `DOCKERHUB_USERNAME` | Usuario de Docker Hub |
+
+**GitHub, environment `production`** (*Settings > Environments*):
+
+- Activar **Required reviewers** y añadir al menos un revisor.
+- Dejar **Prevent self-review** desmarcado, para que quien hace el `push` pueda aprobar.
+- En **Deployment branches and tags**, permitir únicamente `main`.
+
+| Tipo | Nombre | Valor |
+| :--- | :--- | :--- |
+| Secret | `SSH_PRIVATE_KEY` | Clave privada (sin passphrase) dedicada al usuario de despliegue |
+| Variable | `DEPLOY_HOST` | Nombre o dirección del servidor (SSH en el puerto 22) |
+| Variable | `DEPLOY_USER` | Usuario SSH de despliegue |
+| Variable | `DEPLOY_PATH` | Ruta absoluta del directorio de despliegue |
+| Variable | `APP_URL` | URL base de la aplicación, accesible desde los runners de GitHub |
+| Variable | `SSH_KNOWN_HOSTS` | Línea(s) `known_hosts` del servidor, para el mismo valor que `DEPLOY_HOST` |
+
+`SSH_KNOWN_HOSTS` puede obtenerse con `ssh-keyscan <host>`; hay que comparar la huella con la del servidor por un canal de confianza antes de guardarla.
+
+**Servidor:** Docker con Compose v2 (con soporte para `up --wait --wait-timeout`), `curl` y `flock`. El usuario de despliegue debe poder usar Docker y escribir en `DEPLOY_PATH`. En ese directorio se crea manualmente `.env` a partir de [`deploy/.env.example`](deploy/.env.example), con modo `600`. Si ya hay una versión en ejecución, `APP_IMAGE` debe indicarla, porque es el destino del rollback. En el primer despliegue puede quedar vacío; en ese caso no hay rollback posible.
+
+### 5.3 Aprobación manual o despliegue automático
+
+Con **Required reviewers** activado, cada despliegue espera una aprobación. Para que sea automático basta con desmarcar esa opción en el environment `production`; no hay que cambiar los workflows.
+
+Conviene aprobar o rechazar las ejecuciones pendientes antiguas: los jobs `deploy` comparten el grupo de concurrencia `production-deploy` y una ejecución sin resolver puede retrasar a las siguientes. Aprobar una ejecución antigua no despliega código desactualizado, porque se omite al no ser la cabeza de `main`. Si tras ello GitHub muestra cancelado el despliegue del commit más reciente, se puede volver a ejecutar ese job.
+
+### 5.4 Limitaciones
+
+- **El rollback solo restaura la imagen de la aplicación.** Las migraciones de Liquibase ya aplicadas **no** se revierten, por lo que cada cambio de esquema debe ser compatible con la versión anterior. Los cambios en `docker-compose.prod.yml` tampoco se revierten.
+- **Hay indisponibilidad** durante cada despliegue: es una sola instancia y el contenedor se recrea. Si hay rollback, dura más.
+- Volver a ejecutar un workflow antiguo no sirve para volver a una versión anterior. Para ello se ejecuta `./deploy.sh <sha>` en el servidor, o se revierte el commit en `main`.
+- **La API no tiene autenticación.** Este despliegue es solo de demostración: no debe contener datos reales. Swagger UI está abierto por defecto (`SWAGGER_UI_ENABLED=false` lo oculta) y `/actuator/info` expone el nombre de la imagen.
+- Los datos de demostración se cargan con [`deploy/seed-demo.sql`](deploy/seed-demo.sql).

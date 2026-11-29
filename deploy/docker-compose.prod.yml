@@ -1,0 +1,108 @@
+# Single-host demo deployment (phase 1): application + MySQL, without Kafka or Eureka.
+#
+# Usage: run from the directory that holds this file (deploy/ in the repository,
+# DEPLOY_PATH on the server):
+#   cp .env.example .env   # first time only; then set APP_IMAGE and the passwords
+#   docker compose -f docker-compose.prod.yml up -d
+#
+# On the server, create .env by hand from the deploy/.env.example template.
+# Compose reads the .env file located next to this file.
+# Releases are normally rolled out with ./deploy.sh <commit-sha> (see deploy.sh).
+
+# Dedicated project name so containers and volumes do not mix with the local development stack.
+name: ms-catering-prod
+
+# json-file logs grow without limit by default; rotation protects the host disk.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  db:
+    image: mysql:8.4
+    # Restart after crashes and host reboots, but respect a manual stop.
+    restart: unless-stopped
+    # Keeps MySQL's main memory cache small enough for the container limit.
+    command: ["--innodb-buffer-pool-size=256M"]
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+    # No "ports": the database is reachable only from containers on the private network.
+    volumes:
+      # A named volume keeps the data when containers are recreated.
+      - mysql_data:/var/lib/mysql
+    networks:
+      - catering-prod-net
+    healthcheck:
+      # 127.0.0.1 forces TCP: the temporary first-boot server has networking disabled, so it never reports healthy.
+      # "$$" defers expansion to the container shell, so the password is not written into the healthcheck definition.
+      test:
+        [
+          "CMD-SHELL",
+          'mysqladmin ping -h 127.0.0.1 -uroot -p"$$MYSQL_ROOT_PASSWORD"',
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    # Hard memory cap so one container cannot exhaust the host.
+    mem_limit: 1g
+    logging: *default-logging
+
+  app:
+    # No default image on purpose: a deployment must state exactly which version it runs.
+    image: ${APP_IMAGE:?APP_IMAGE must be set (set it in deploy/.env, for example repository/name:tag)}
+    restart: unless-stopped
+    depends_on:
+      db:
+        # Wait until MySQL accepts connections, not just until its container starts.
+        condition: service_healthy
+    environment:
+      # "db" is the service name, resolved by Docker DNS inside the private network.
+      SPRING_DATASOURCE_URL: "jdbc:mysql://db:3306/${MYSQL_DATABASE}?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
+      SPRING_DATASOURCE_USERNAME: ${MYSQL_USER}
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD}
+      # Phase 1 has no broker, so Kafka consumers and the outbox relay stay off.
+      KAFKA_ENABLED: "false"
+      OUTBOX_RELAY_ENABLED: "false"
+      # Phase 1 has no service registry, so discovery and registration stay off.
+      EUREKA_CLIENT_ENABLED: "false"
+      SPRING_CLOUD_DISCOVERY_ENABLED: "false"
+      SPRING_CLOUD_SERVICE_REGISTRY_AUTO_REGISTRATION_ENABLED: "false"
+      # DEMO ONLY: Swagger UI is open by default and the API has no authentication; set SWAGGER_UI_ENABLED=false to hide it.
+      SPRINGDOC_SWAGGER_UI_ENABLED: ${SWAGGER_UI_ENABLED:-true}
+      # Exposes /actuator/info, which reports the running image so a deployment can be identified.
+      MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: "health,info"
+      MANAGEMENT_INFO_ENV_ENABLED: "true"
+      INFO_APP_IMAGE: ${APP_IMAGE:?APP_IMAGE must be set}
+      # Heap follows the container limit; on OutOfMemoryError the JVM exits so Docker can restart it.
+      JAVA_OPTS: "-XX:MaxRAMPercentage=75.0 -XX:+ExitOnOutOfMemoryError"
+    ports:
+      - "${APP_HOST_PORT:-8080}:8080"
+    networks:
+      - catering-prod-net
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget -qO- http://localhost:8080/actuator/health || exit 1",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      # Grace period for JVM startup and Liquibase migrations.
+      start_period: 90s
+    mem_limit: 1g
+    logging: *default-logging
+
+volumes:
+  mysql_data:
+
+networks:
+  # Created and owned by this stack; it does not depend on any pre-existing network.
+  catering-prod-net:
+    driver: bridge

@@ -7,8 +7,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Pushes get a group of their own: the CD job can wait for approval for a long time, and a shared
+# group would keep every newer push to main pending behind that run. Deployment order is protected
+# in cd.yml (the "production-deploy" job concurrency and the superseded-commit guard).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -31,6 +34,8 @@ jobs:
           cache: maven
       - name: Check formatting
         run: mvn -B -ntp spotless:check
+      - name: Check deployment script (ShellCheck)
+        run: shellcheck deploy/deploy.sh
 
   build-test:
     name: Build, test and analyze (unit + IT + JaCoCo + SonarCloud)
@@ -113,3 +118,16 @@ jobs:
           path: infrastructure/target/surefire-reports/
           if-no-files-found: ignore
           retention-days: 7
+
+  cd:
+    name: CD
+    needs: [build-test, contract-tests]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.repository == 'McAlvaro/ms-catering-subscription'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/cd.yml
+    secrets:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}

@@ -1,0 +1,141 @@
+name: CD
+
+# Reusable workflow: called by ci.yml only after the quality jobs pass on a push to main.
+on:
+  workflow_call:
+    secrets:
+      DOCKERHUB_TOKEN:
+        description: Docker Hub access token (repository secret)
+        required: true
+      # Defined only in the "production" environment. The caller must still pass it by name; the
+      # deploy job then receives the environment value. "required" checks only that it is passed.
+      SSH_PRIVATE_KEY:
+        description: Private key of the deployment user ("production" environment secret)
+        required: true
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish:
+    name: Publish image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      # One immutable tag per commit; no "latest" or branch tags.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          tags: alv641/ms-catering-subscription:${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy to production
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    environment:
+      name: production
+      url: ${{ vars.APP_URL }}
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # A run may be approved after newer commits reached main; never deploy an outdated one.
+      - name: Check that this commit is still the head of main
+        id: guard
+        run: |
+          latest="$(git ls-remote origin refs/heads/main | cut -f1)"
+          if [[ -z "$latest" ]]; then
+            echo "::error::Could not resolve the head of main"
+            exit 1
+          fi
+          if [[ "$latest" != "$GITHUB_SHA" ]]; then
+            echo "::notice::Commit $GITHUB_SHA was superseded by $latest; skipping deployment"
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up SSH
+        if: steps.guard.outputs.superseded != 'true'
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ vars.SSH_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          for name in SSH_PRIVATE_KEY SSH_KNOWN_HOSTS DEPLOY_HOST DEPLOY_USER DEPLOY_PATH APP_URL; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::$name is empty; check the secrets and variables of the production environment"
+              exit 1
+            fi
+          done
+          umask 077
+          ssh_dir="$RUNNER_TEMP/deploy-ssh"
+          mkdir -p "$ssh_dir"
+          printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > "$ssh_dir/id_deploy"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          cat > "$ssh_dir/config" <<EOF
+          Host deploy-target
+            HostName $DEPLOY_HOST
+            User $DEPLOY_USER
+            IdentityFile $ssh_dir/id_deploy
+            UserKnownHostsFile $ssh_dir/known_hosts
+            StrictHostKeyChecking yes
+            IdentitiesOnly yes
+            BatchMode yes
+            ConnectTimeout 15
+            ServerAliveInterval 15
+          EOF
+
+      - name: Upload deployment files and deploy
+        if: steps.guard.outputs.superseded != 'true'
+        env:
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+        run: |
+          ssh_config="$RUNNER_TEMP/deploy-ssh/config"
+          scp -F "$ssh_config" deploy/docker-compose.prod.yml "deploy-target:$DEPLOY_PATH/docker-compose.prod.yml.new"
+          scp -F "$ssh_config" deploy/deploy.sh "deploy-target:$DEPLOY_PATH/deploy.sh.new"
+          # DEPLOY_PATH is quoted for the remote shell; GITHUB_SHA is a hexadecimal commit id.
+          printf -v remote_path '%q' "$DEPLOY_PATH"
+          ssh -F "$ssh_config" deploy-target "cd $remote_path \
+            && mv -f docker-compose.prod.yml.new docker-compose.prod.yml \
+            && mv -f deploy.sh.new deploy.sh \
+            && chmod 700 deploy.sh \
+            && ./deploy.sh $GITHUB_SHA"
+
+      - name: Smoke test
+        if: steps.guard.outputs.superseded != 'true'
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          body="$(curl -fsS --max-time 15 --retry 5 --retry-delay 5 --retry-all-errors "${APP_URL%/}/actuator/health")"
+          echo "$body"
+          [[ "$body" == *'"status":"UP"'* ]]
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/deploy-ssh"
