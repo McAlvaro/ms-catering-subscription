@@ -467,7 +467,7 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 Definido en [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 - **Disparadores:** `push` y `pull_request` hacia `main`, y `workflow_dispatch`.
-- **Concurrencia:** en pull requests y ejecuciones manuales hay un grupo por workflow y rama, y solo se cancelan las ejecuciones en curso de pull requests. Cada `push` usa un grupo propio, para que un despliegue pendiente de aprobación no bloquee las ejecuciones posteriores (ver [sección 5](#5-despliegue-y-entrega-continua-cd)).
+- **Concurrencia:** en pull requests y ejecuciones manuales hay un grupo por workflow y rama, y solo se cancelan las ejecuciones en curso de pull requests. Cada `push` usa un grupo propio, para que una ejecución con el despliegue en espera no bloquee las ejecuciones posteriores (ver [sección 5](#5-despliegue-y-entrega-continua-cd)).
 - **Entorno y permisos:** `HUSKY=0` (los hooks no se instalan en CI) y `permissions: contents: read`.
 
 | Job | Depende de | Qué hace |
@@ -528,7 +528,7 @@ Despliegue de demostración en un único servidor: aplicación y MySQL con Docke
 Con un `push` a `main`, y solo si `build-test` y `contract-tests` terminan bien, [`cd.yml`](.github/workflows/cd.yml) ejecuta:
 
 1. **`publish`:** construye la imagen y la publica en Docker Hub con un único tag, el SHA completo del commit (`alv641/ms-catering-subscription:<sha>`); no publica `latest`.
-2. **`deploy`** (environment `production`): espera la aprobación, comprueba que el commit siga siendo la cabeza de `main` (si no, termina con un aviso y no despliega), copia por SSH [`docker-compose.prod.yml`](deploy/docker-compose.prod.yml) y [`deploy.sh`](deploy/deploy.sh), ejecuta `./deploy.sh <sha>` y hace una prueba de humo sobre `/actuator/health`.
+2. **`deploy`** (environment `production`): se ejecuta automáticamente al terminar `publish`, comprueba que el commit siga siendo la cabeza de `main` (si no, termina con un aviso y no despliega), copia por SSH [`docker-compose.prod.yml`](deploy/docker-compose.prod.yml) y [`deploy.sh`](deploy/deploy.sh), ejecuta `./deploy.sh <sha>` y hace una prueba de humo sobre `/actuator/health`.
 
 `deploy.sh` descarga la imagen, actualiza la aplicación, verifica su salud y la imagen en ejecución, y solo entonces actualiza `APP_IMAGE` en `.env` y añade una línea a `deploy-history.log`. Si falla, vuelve a la imagen anterior. Tras un despliegue correcto elimina las demás imágenes locales de este repositorio (conserva la nueva y la anterior) y ejecuta `docker image prune -f`, que borra las imágenes sin tag de todo el host. Nunca elimina volúmenes.
 
@@ -557,8 +557,7 @@ Debe completarse **antes** de integrar el workflow en `main`: si el environment 
 
 **GitHub, environment `production`** (*Settings > Environments*):
 
-- Activar **Required reviewers** y añadir al menos un revisor.
-- Dejar **Prevent self-review** desmarcado, para que quien hace el `push` pueda aprobar.
+- Dejar **Required reviewers** desactivado para el despliegue automático (ver [5.3](#53-aprobación-manual-o-despliegue-automático)).
 - En **Deployment branches and tags**, permitir únicamente `main`.
 
 | Tipo | Nombre | Valor |
@@ -576,9 +575,11 @@ Debe completarse **antes** de integrar el workflow en `main`: si el environment 
 
 ### 5.3 Aprobación manual o despliegue automático
 
-Con **Required reviewers** activado, cada despliegue espera una aprobación. Para que sea automático basta con desmarcar esa opción en el environment `production`; no hay que cambiar los workflows.
+El proyecto usa actualmente **Continuous Deployment**: cada `push` a `main` que supera el CI se despliega sin intervención manual.
 
-Conviene aprobar o rechazar las ejecuciones pendientes antiguas: los jobs `deploy` comparten el grupo de concurrencia `production-deploy` y una ejecución sin resolver puede retrasar a las siguientes. Aprobar una ejecución antigua no despliega código desactualizado, porque se omite al no ser la cabeza de `main`. Si tras ello GitHub muestra cancelado el despliegue del commit más reciente, se puede volver a ejecutar ese job.
+La primera versión del pipeline funcionó como **Continuous Delivery**: la imagen quedaba publicada y el despliegue esperaba una aprobación. Para volver a ese modo basta con activar **Required reviewers** en el environment `production` (con **Prevent self-review** desmarcado, para que quien hace el `push` pueda aprobar); no hay que cambiar los workflows.
+
+Con aprobación manual, conviene aprobar o rechazar las ejecuciones pendientes antiguas: los jobs `deploy` comparten el grupo de concurrencia `production-deploy` y una ejecución sin resolver puede retrasar a las siguientes. Aprobar una ejecución antigua no despliega código desactualizado, porque se omite al no ser la cabeza de `main`. Si tras ello GitHub muestra cancelado el despliegue del commit más reciente, se puede volver a ejecutar ese job.
 
 ### 5.4 Limitaciones
 
