@@ -18,6 +18,9 @@ class OpenApiDocsApiIT extends BaseIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(jsonPath("$.info.title").value("BC3 - Catering Subscription API"))
+                .andExpect(jsonPath("$.info.description")
+                        .value("Manages catering subscriptions and consolidated delivery calendars. "
+                                + "Deployed automatically with GitHub Actions."))
                 .andExpect(jsonPath("$.paths.length()").value(13))
                 .andExpect(jsonPath("$.paths['/api/subscriptions']").exists())
                 .andExpect(jsonPath("$.paths['/api/subscriptions/{id}']").exists())

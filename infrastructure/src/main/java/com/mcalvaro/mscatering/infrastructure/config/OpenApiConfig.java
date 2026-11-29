@@ -8,7 +8,10 @@ import org.springframework.context.annotation.Configuration;
 public class OpenApiConfig {
 
     @Bean
-    OpenApiCustomizer openApiTitleCustomizer() {
-        return openApi -> openApi.getInfo().setTitle("BC3 - Catering Subscription API");
+    OpenApiCustomizer openApiInfoCustomizer() {
+        return openApi -> openApi.getInfo()
+                .title("BC3 - Catering Subscription API")
+                .description("Manages catering subscriptions and consolidated delivery calendars. "
+                        + "Deployed automatically with GitHub Actions.");
     }
 }
