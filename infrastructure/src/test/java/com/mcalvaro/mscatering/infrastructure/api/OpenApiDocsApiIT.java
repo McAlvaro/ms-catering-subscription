@@ -17,6 +17,7 @@ class OpenApiDocsApiIT extends BaseIntegrationTest {
         mockMvc.perform(get("/api-docs"))
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.info.title").value("BC3 - Catering Subscription API"))
                 .andExpect(jsonPath("$.paths.length()").value(13))
                 .andExpect(jsonPath("$.paths['/api/subscriptions']").exists())
                 .andExpect(jsonPath("$.paths['/api/subscriptions/{id}']").exists())
