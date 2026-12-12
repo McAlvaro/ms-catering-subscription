@@ -1,1 +1,1 @@
-mvn -B -q spotless:check test
+mvn -B -q spotless:check

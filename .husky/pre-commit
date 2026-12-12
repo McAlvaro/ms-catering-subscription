@@ -1,1 +1,2 @@
 npx --no -- lint-staged
+mvn -B -q test
