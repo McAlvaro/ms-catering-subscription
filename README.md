@@ -443,7 +443,7 @@ Ejecutar `npm install` después de cada clon o worktree. El script `prepare: hus
 
 | Hook | Herramienta | Acción |
 | :--- | :--- | :--- |
-| `pre-commit` | lint-staged | Ejecuta `spotless:apply` solo sobre los `*.java` en staging y los vuelve a añadir al staging. |
+| `pre-commit` | lint-staged + Maven | Ejecuta `spotless:apply` solo sobre los `*.java` en staging y los vuelve a añadir al staging; después ejecuta las pruebas unitarias con `mvn -B -q test`. Si fallan, el commit se aborta. Las pruebas de integración y Pact quedan para CI. |
 | `commit-msg` | commitlint (`config-conventional`) | Valida que el mensaje siga Conventional Commits. |
 | `pre-push` | Maven | Ejecuta `mvn -B -q spotless:check test` (formato de todo el repositorio y pruebas unitarias). Las pruebas de integración y Pact quedan para CI. |
 
