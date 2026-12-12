@@ -15,7 +15,7 @@
 - Provider contract tests: `mvn -pl infrastructure test -Dtest=SubscriptionProviderPactTest`.
 - Format: `mvn spotless:apply` (fix) / `mvn spotless:check` (verify); palantir-java-format + `.editorconfig`.
 - Run `npm install` once per clone/worktree (installs Husky hooks; Node >= 22.22.1, tooling only).
-- CI-equivalent local run: `mvn -B -ntp spotless:check verify`.
+- CI-equivalent local run: `mvn -B -ntp spotless:check verify` (Pact tests run separately).
 - There is no Maven wrapper checked in, so commands require a system `mvn` installation.
 
 ## CI & Git Hooks
@@ -24,8 +24,13 @@
   `mvn -B -q spotless:check`.
 - Conventional Commits are required (commitlint `config-conventional`).
 - Never use `--no-verify` or `HUSKY=0` unless the user explicitly asks.
-- CI (`.github/workflows/ci.yml`): job `format` (`spotless:check`), then in parallel `build-test`
+- Build (`.github/workflows/build.yml`): runs only on PRs to `main`/`develop` when `opened`,
+  `reopened` or `review_requested`; new commits on an open PR do not retrigger it (request a review
+  or reopen). Job `format` (`spotless:check` + ShellCheck), then in parallel `build-test`
   (`mvn verify` + SonarCloud) and `contract-tests` (Pact consumer, `git diff --exit-code pacts/`, provider).
+- Release (`.github/workflows/release.yml`): push to `main` only, exactly two jobs: `build` (the
+  same checks, sequentially, including SonarCloud) and `release` (Docker Hub image, SSH deploy;
+  environment `production`).
 - JaCoCo report is bound to `verify`; `mvn test` produces no report.
 - Sonar properties (organization, project key, host) live in the root `pom.xml`.
 
@@ -54,6 +59,6 @@
 - Los contratos JSON se generan en `pacts/` en la raíz del repositorio para ser
   versionados en Git y compartidos entre equipos.
 - Hooks need `mvn` on `PATH` and `npm install` run in each clone/worktree.
-- Do not use `--no-verify` or `HUSKY=0` unless the user asks; CI repeats the checks.
+- Do not use `--no-verify` or `HUSKY=0` unless the user asks; GitHub Actions repeats the checks.
 - JaCoCo reports exist only after `mvn verify` (not `mvn test`).
-- Pact: the CI fails if the regenerated `pacts/` differ from the committed ones.
+- Pact: the Build and Release workflows fail if the regenerated `pacts/` differ from the committed ones.

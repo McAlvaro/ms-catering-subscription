@@ -2,7 +2,7 @@
 
 # Diseño Táctico DDD — BC3: Suscripción y Calendario de Catering
 
-[![CI](https://github.com/McAlvaro/ms-catering-subscription/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/McAlvaro/ms-catering-subscription/actions/workflows/ci.yml)
+[![Release](https://github.com/McAlvaro/ms-catering-subscription/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/McAlvaro/ms-catering-subscription/actions/workflows/release.yml)
 [![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=McAlvaro_ms-catering-subscription&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=McAlvaro_ms-catering-subscription)
 [![Coverage](https://sonarcloud.io/api/project_badges/measure?project=McAlvaro_ms-catering-subscription&metric=coverage)](https://sonarcloud.io/summary/new_code?id=McAlvaro_ms-catering-subscription)
 
@@ -447,7 +447,7 @@ Ejecutar `npm install` después de cada clon o worktree. El script `prepare: hus
 | `commit-msg` | commitlint (`config-conventional`) | Valida que el mensaje siga Conventional Commits. |
 | `pre-push` | Maven | Ejecuta `mvn -B -q spotless:check` (formato de todo el repositorio). Las pruebas unitarias se ejecutan en `pre-commit`. |
 
-Las opciones `--no-verify` y `HUSKY=0` omiten los hooks; deben usarse solo de forma excepcional, ya que CI repite las mismas verificaciones.
+Las opciones `--no-verify` y `HUSKY=0` omiten los hooks; deben usarse solo de forma excepcional. GitHub Actions repite las verificaciones, pero no en cada `push` a un pull request abierto (ver [4.4](#44-pipeline-de-ci)).
 
 ### 4.3 Formateo manual
 
@@ -464,26 +464,41 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 
 ### 4.4 Pipeline de CI
 
-Definido en [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+Hay dos workflows:
 
-- **Disparadores:** `push` y `pull_request` hacia `main`, y `workflow_dispatch`.
-- **Concurrencia:** en pull requests y ejecuciones manuales hay un grupo por workflow y rama, y solo se cancelan las ejecuciones en curso de pull requests. Cada `push` usa un grupo propio, para que una ejecución con el despliegue en espera no bloquee las ejecuciones posteriores (ver [sección 5](#5-despliegue-y-entrega-continua-cd)).
-- **Entorno y permisos:** `HUSKY=0` (los hooks no se instalan en CI) y `permissions: contents: read`.
+| Workflow | Disparadores | Jobs |
+| :--- | :--- | :--- |
+| Build: [`build.yml`](.github/workflows/build.yml) | `pull_request` hacia `main` o `develop`, solo con los tipos `opened`, `reopened` y `review_requested` | `format`, `build-test`, `contract-tests` |
+| Release: [`release.yml`](.github/workflows/release.yml) | Solo `push` a `main` | `build` (compilar y probar), `release` (publicar y desplegar) |
+
+> **Importante:** los commits nuevos sobre un pull request abierto **no** vuelven a ejecutar Build. Hay que solicitar (o volver a solicitar) una revisión, o cerrar y reabrir el pull request. Hasta entonces, los resultados visibles corresponden a un commit anterior.
+
+En ambos workflows `HUSKY=0` (los hooks no se instalan) y los jobs solo tienen el permiso `contents: read`.
+
+**Build** cancela la ejecución en curso del mismo pull request cuando se dispara otra.
 
 | Job | Depende de | Qué hace |
 | :--- | :--- | :--- |
 | `format` | — | `mvn -B -ntp spotless:check` y `shellcheck deploy/deploy.sh` |
 | `build-test` | `format` | `mvn -B -ntp verify` (unit + IT + JaCoCo) y análisis de SonarCloud (`sonar-maven-plugin:sonar`) |
 | `contract-tests` | `format` | Pact consumer, luego `git diff --exit-code -- pacts/` (el contrato generado debe coincidir con el versionado) y finalmente Pact provider |
-| `cd` | `build-test`, `contract-tests` | Solo en `push` a `main` del repositorio original: llama a [`cd.yml`](.github/workflows/cd.yml) |
 
 `build-test` y `contract-tests` se ejecutan en paralelo.
 
+**Release** tiene exactamente dos jobs:
+
+| Job | Depende de | Qué hace |
+| :--- | :--- | :--- |
+| `build` | — | En este orden: `spotless:check`, `shellcheck`, `mvn -B -ntp verify` con SonarCloud (mantiene actualizado el dashboard de `main`), Pact consumer, `git diff --exit-code -- pacts/` y Pact provider |
+| `release` | `build` | Solo en el repositorio original: publica la imagen y despliega (ver [sección 5](#5-despliegue-y-entrega-continua-cd)) |
+
+No hay concurrencia a nivel de workflow, para que una ejecución con el despliegue en espera no bloquee las posteriores.
+
 | Artefacto | Cuándo | Retención |
 | :--- | :--- | :--- |
-| `jacoco-reports` (`*/target/site/jacoco/`) | build-test exitoso | 14 días |
-| `test-reports-build` (`surefire-reports` y `failsafe-reports`) | falla build-test | 7 días |
-| `test-reports-contract` (`infrastructure/target/surefire-reports/`) | falla contract-tests | 7 días |
+| `jacoco-reports` (`*/target/site/jacoco/`) | `verify` exitoso | 14 días |
+| `test-reports-build` (`surefire-reports` y `failsafe-reports`) | falla la compilación o las pruebas de `verify` | 7 días |
+| `test-reports-contract` (`infrastructure/target/surefire-reports/`) | falla una prueba de contrato | 7 días |
 
 ### 4.5 SonarCloud
 
@@ -503,6 +518,8 @@ Estado del análisis en SonarCloud tras integrar el escaneo en CI (Quality Gate 
 ```bash
 mvn -B -ntp spotless:check verify
 ```
+
+`verify` no incluye las pruebas Pact; para ejecutarlas, ver [3.5](#35-pruebas-de-contrato-con-pact-contract-testing).
 
 ### 4.7 Uso de IA y artefactos
 
@@ -525,10 +542,10 @@ Despliegue de demostración en un único servidor: aplicación y MySQL con Docke
 
 ### 5.1 Flujo
 
-Con un `push` a `main`, y solo si `build-test` y `contract-tests` terminan bien, [`cd.yml`](.github/workflows/cd.yml) ejecuta:
+Con un `push` a `main`, y solo si el job `build` termina bien, el job `release` de [`release.yml`](.github/workflows/release.yml) (environment `production`) ejecuta:
 
-1. **`publish`:** construye la imagen y la publica en Docker Hub con un único tag, el SHA completo del commit (`alv641/ms-catering-subscription:<sha>`); no publica `latest`.
-2. **`deploy`** (environment `production`): se ejecuta automáticamente al terminar `publish`, comprueba que el commit siga siendo la cabeza de `main` (si no, termina con un aviso y no despliega), copia por SSH [`docker-compose.prod.yml`](deploy/docker-compose.prod.yml) y [`deploy.sh`](deploy/deploy.sh), ejecuta `./deploy.sh <sha>` y hace una prueba de humo sobre `/actuator/health`.
+1. **Publicación:** construye la imagen y la publica en Docker Hub con un único tag, el SHA completo del commit (`alv641/ms-catering-subscription:<sha>`); no publica `latest`.
+2. **Despliegue:** a continuación, comprueba que el commit siga siendo la cabeza de `main` (si no, termina con un aviso y no despliega), copia por SSH [`docker-compose.prod.yml`](deploy/docker-compose.prod.yml) y [`deploy.sh`](deploy/deploy.sh), ejecuta `./deploy.sh <sha>` y hace una prueba de humo sobre `/actuator/health`.
 
 `deploy.sh` descarga la imagen, actualiza la aplicación, verifica su salud y la imagen en ejecución, y solo entonces actualiza `APP_IMAGE` en `.env` y añade una línea a `deploy-history.log`. Si falla, vuelve a la imagen anterior. Tras un despliegue correcto elimina las demás imágenes locales de este repositorio (conserva la nueva y la anterior) y ejecuta `docker image prune -f`, que borra las imágenes sin tag de todo el host. Nunca elimina volúmenes.
 
@@ -575,11 +592,11 @@ Debe completarse **antes** de integrar el workflow en `main`: si el environment 
 
 ### 5.3 Aprobación manual o despliegue automático
 
-El proyecto usa actualmente **Continuous Deployment**: cada `push` a `main` que supera el CI se despliega sin intervención manual.
+El proyecto usa actualmente **Continuous Deployment**: cada `push` a `main` que supera el job `build` se despliega sin intervención manual.
 
-La primera versión del pipeline funcionó como **Continuous Delivery**: la imagen quedaba publicada y el despliegue esperaba una aprobación. Para volver a ese modo basta con activar **Required reviewers** en el environment `production` (con **Prevent self-review** desmarcado, para que quien hace el `push` pueda aprobar); no hay que cambiar los workflows.
+La primera versión del pipeline funcionó como **Continuous Delivery**: la imagen quedaba publicada y el despliegue esperaba una aprobación. Para recuperar la aprobación manual basta con activar **Required reviewers** en el environment `production` (con **Prevent self-review** desmarcado, para que quien hace el `push` pueda aprobar); no hay que cambiar los workflows. Como publicación y despliegue forman ahora un solo job, la aprobación ocurre **antes** de publicar la imagen.
 
-Con aprobación manual, conviene aprobar o rechazar las ejecuciones pendientes antiguas: los jobs `deploy` comparten el grupo de concurrencia `production-deploy` y una ejecución sin resolver puede retrasar a las siguientes. Aprobar una ejecución antigua no despliega código desactualizado, porque se omite al no ser la cabeza de `main`. Si tras ello GitHub muestra cancelado el despliegue del commit más reciente, se puede volver a ejecutar ese job.
+Con aprobación manual, conviene aprobar o rechazar las ejecuciones pendientes antiguas: los jobs `release` comparten el grupo de concurrencia `production-deploy` y una ejecución sin resolver puede retrasar a las siguientes. Aprobar una ejecución antigua no despliega código desactualizado, porque se omite al no ser la cabeza de `main`. Si tras ello GitHub muestra cancelado el despliegue del commit más reciente, se puede volver a ejecutar ese job.
 
 ### 5.4 Limitaciones
 

@@ -18,7 +18,7 @@ mvn -pl infrastructure verify -Dit.test=CreateSubscriptionApiIT   # single integ
 mvn -pl infrastructure test -Dtest=SubscriptionConsumerPactTest   # Pact consumer: run BEFORE provider
 mvn -pl infrastructure test -Dtest=SubscriptionProviderPactTest   # Pact provider
 mvn spotless:apply                                 # format (palantir-java-format); spotless:check to verify
-mvn -B -ntp spotless:check verify                  # CI-equivalent run
+mvn -B -ntp spotless:check verify                  # CI-equivalent run (without Pact)
 npm install                                        # once per clone/worktree: installs Husky hooks (Node >= 22.22.1)
 ```
 
@@ -52,7 +52,7 @@ Kafka is off by default (`KAFKA_ENABLED=false`); the outbox relay follows it (`O
 - Testing conventions: `project/unit-testing-rules.md`, `project/integration-test-rules.md`, `project/contract-testing-rules.md`; Pact skills/agent under `.agents/`.
 - Before adding code, identify the layer; do not add libraries to a `pom.xml` unless strictly necessary (`.github/copilot-instructions.md`).
 - Hooks need `mvn` on `PATH` and `npm install` run in each clone/worktree.
-- Do not use `--no-verify` or `HUSKY=0` unless the user asks; CI repeats the checks.
+- Do not use `--no-verify` or `HUSKY=0` unless the user asks; GitHub Actions repeats the checks.
 - JaCoCo reports exist only after `mvn verify` (not `mvn test`).
-- Pact: the CI fails if the regenerated `pacts/` differ from the committed ones.
-- Conventional Commits are enforced by commitlint; CI/hooks/Sonar details are in `AGENTS.md`.
+- Pact: the Build and Release workflows fail if the regenerated `pacts/` differ from the committed ones.
+- Conventional Commits are enforced by commitlint; Build/Release workflow, hooks and Sonar details are in `AGENTS.md`.
