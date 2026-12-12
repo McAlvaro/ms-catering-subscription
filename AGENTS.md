@@ -21,7 +21,7 @@
 ## CI & Git Hooks
 - Hooks (Husky): `pre-commit` runs lint-staged (`spotless:apply` on staged `*.java`, re-staged),
   then the unit tests (`mvn -B -q test`); `commit-msg` runs commitlint; `pre-push` runs
-  `mvn -B -q spotless:check test`.
+  `mvn -B -q spotless:check`.
 - Conventional Commits are required (commitlint `config-conventional`).
 - Never use `--no-verify` or `HUSKY=0` unless the user explicitly asks.
 - CI (`.github/workflows/ci.yml`): job `format` (`spotless:check`), then in parallel `build-test`
