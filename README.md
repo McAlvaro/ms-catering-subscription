@@ -620,13 +620,9 @@ chmod 600 .env
 
 Grafana solo aplica la contraseña al crear su volumen de datos; cambiarla después en `.env` no tiene efecto.
 
-**Acceso.** Grafana escucha únicamente en `127.0.0.1:3000` del servidor (no hay que abrir puertos). Con un túnel SSH:
+**Acceso.** Abrir `http://<IP-de-la-VM>:3000` e iniciar sesión como `admin`. Requiere una regla de entrada en el NSG para TCP 3000. Loki, Prometheus, cAdvisor y Alloy no publican puertos.
 
-```bash
-ssh -L 3000:127.0.0.1:3000 <usuario>@<servidor>
-```
-
-Después, abrir <http://localhost:3000> e iniciar sesión como `admin`.
+**Limitación.** El acceso es por HTTP sin cifrar (la contraseña viaja en claro) y la pantalla de inicio de sesión es accesible públicamente; solo es aceptable para la demostración. Un entorno de producción real necesita HTTPS mediante un proxy inverso. Es obligatorio usar una contraseña robusta.
 
 **Límites.**
 

@@ -5,8 +5,8 @@
 #   cp .env.example .env   # first time only; then set GRAFANA_ADMIN_PASSWORD
 #   docker compose -f docker-compose.monitoring.yml up -d --wait
 #
-# Grafana listens on the loopback interface only; reach it through an SSH tunnel.
-# Nothing else is published.
+# Grafana is published on port 3000 of every host interface, over plain HTTP (demo only; see README).
+# Loki, Prometheus, cAdvisor and Alloy stay unpublished.
 
 name: ms-catering-monitoring
 
@@ -109,8 +109,8 @@ services:
       - ./grafana/dashboards:/etc/grafana/dashboards:ro
       - grafana_data:/var/lib/grafana
     ports:
-      # Loopback only: not reachable from the network, use an SSH tunnel.
-      - "127.0.0.1:3000:3000"
+      # Public over plain HTTP: demo only, requires a strong admin password.
+      - "3000:3000"
     networks:
       - monitoring-net
     healthcheck:
