@@ -40,3 +40,4 @@ build/
 .env
 
 node_modules/
+docs/guion-video-final.md
