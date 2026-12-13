@@ -8,6 +8,8 @@
 
 **Estudiante:** Alvaro Molina
 
+**Ciclo CI/CD:** hooks antes del commit → Build en el pull request → Release al integrar en `main` → monitoreo en Grafana.
+
 ## Descripción del Microservicio
 
 **Propósito:**
