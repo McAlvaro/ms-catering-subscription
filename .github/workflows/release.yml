@@ -201,6 +201,54 @@ jobs:
           echo "$body"
           [[ "$body" == *'"status":"UP"'* ]]
 
+      # Runs after the application is healthy. A failure turns the run red; the application keeps
+      # running the new image and is not rolled back.
+      - name: Deploy monitoring
+        if: steps.guard.outputs.superseded != 'true'
+        env:
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+        run: |
+          ssh_config="$RUNNER_TEMP/deploy-ssh/config"
+          # The server's monitoring/.env holds a secret and must never be replaced by a copy.
+          if [[ -e deploy/monitoring/.env ]]; then
+            echo "::error::deploy/monitoring/.env exists in the checkout; refusing to overwrite the server file"
+            exit 1
+          fi
+          printf -v remote_path '%q' "$DEPLOY_PATH/monitoring"
+          ssh -F "$ssh_config" deploy-target "mkdir -p $remote_path"
+          scp -F "$ssh_config" -r deploy/monitoring/. "deploy-target:$DEPLOY_PATH/monitoring/"
+          # The script is read from standard input, so docker commands must not consume it.
+          ssh -F "$ssh_config" deploy-target "bash -s -- $remote_path" <<'REMOTE'
+          set -euo pipefail
+          cd -- "$1"
+          # The containers run as non-root users: the mounted configuration must be world-readable,
+          # whatever the server's umask is. .env is not part of the list and keeps its own mode.
+          chmod -R u=rwX,go=rX loki alloy prometheus grafana
+          if [[ ! -f .env ]]; then
+            echo "::error::$PWD/.env is missing on the server; create it once (see README)"
+            exit 1
+          fi
+          dc() { docker compose -f docker-compose.monitoring.yml "$@" </dev/null; }
+          dc up -d --force-recreate --remove-orphans --wait --wait-timeout 120
+          # --wait does not catch a crash loop in a service without healthcheck (Loki, Alloy).
+          sleep 30
+          mapfile -t ids < <(dc ps -aq)
+          states="$(docker inspect --format '{{.Name}} {{.State.Status}} restarts={{.RestartCount}}' "${ids[@]}")"
+          echo "$states"
+          if grep -qv ' running restarts=0$' <<<"$states"; then
+            dc logs --no-color --tail=30
+            echo "::error::a monitoring container is not running stably"
+            exit 1
+          fi
+          # Without container names the metric panels stay empty (see the containerd socket notes).
+          metrics="$(dc exec -T prometheus wget -qO- http://cadvisor:8080/metrics)"
+          if ! grep -q 'name="ms-catering-prod-app-1"' <<<"$metrics"; then
+            dc logs --no-color --tail=30 cadvisor
+            echo "::error::cAdvisor does not report the application container by name"
+            exit 1
+          fi
+          REMOTE
+
       - name: Remove SSH key
         if: always()
         run: rm -rf "$RUNNER_TEMP/deploy-ssh"
