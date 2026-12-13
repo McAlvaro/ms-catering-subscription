@@ -605,3 +605,40 @@ Con aprobación manual, conviene aprobar o rechazar las ejecuciones pendientes a
 - Volver a ejecutar un workflow antiguo no sirve para volver a una versión anterior. Para ello se ejecuta `./deploy.sh <sha>` en el servidor, o se revierte el commit en `main`.
 - **La API no tiene autenticación.** Este despliegue es solo de demostración: no debe contener datos reales. Swagger UI está abierto por defecto (`SWAGGER_UI_ENABLED=false` lo oculta) y `/actuator/info` expone el nombre de la imagen.
 - Los datos de demostración se cargan con [`deploy/seed-demo.sql`](deploy/seed-demo.sql).
+
+### 5.5 Monitorización (logs y métricas)
+
+Stack independiente en [`deploy/monitoring/`](deploy/monitoring/) (proyecto Compose `ms-catering-monitoring`): Alloy envía a Loki los logs de los contenedores de `ms-catering-prod`, cAdvisor y Prometheus recogen CPU y memoria, y Grafana los muestra en el dashboard **ms-catering production**. El job `release` lo despliega después de la prueba de humo; si falla, la ejecución queda en rojo, pero la aplicación **no** se revierte. El paso falla si algún contenedor del monitor no arranca o se reinicia, o si cAdvisor no identifica por su nombre al contenedor de la aplicación (con el *image store* de containerd depende del socket `/var/run/containerd/containerd.sock`).
+
+**Configuración inicial (una sola vez, en el servidor).** Sin este archivo falla el paso *Deploy monitoring*:
+
+```bash
+mkdir -p "$DEPLOY_PATH/monitoring" && cd "$DEPLOY_PATH/monitoring"
+(umask 077 && printf 'GRAFANA_ADMIN_PASSWORD=%s\n' "$(openssl rand -base64 24)" > .env)
+chmod 600 .env
+```
+
+Grafana solo aplica la contraseña al crear su volumen de datos; cambiarla después en `.env` no tiene efecto.
+
+**Acceso.** Grafana escucha únicamente en `127.0.0.1:3000` del servidor (no hay que abrir puertos). Con un túnel SSH:
+
+```bash
+ssh -L 3000:127.0.0.1:3000 <usuario>@<servidor>
+```
+
+Después, abrir <http://localhost:3000> e iniciar sesión como `admin`.
+
+**Límites.**
+
+| Servicio | Límite de memoria | Retención |
+| :--- | :--- | :--- |
+| Loki | 256 MB | 72 horas (sin límite de disco) |
+| Alloy | 192 MB | — |
+| cAdvisor | 128 MB | — |
+| Prometheus | 256 MB | 3 días o 1 GB |
+| Grafana | 256 MB | — |
+
+- No hay alertas ni copias de seguridad, y el monitor vive en el mismo servidor que vigila.
+- Los paneles de errores buscan las palabras completas `ERROR` o `Exception`. La aplicación no registra las excepciones que convierte en respuestas HTTP 500, así que esos fallos no aparecen.
+
+**Riesgo de seguridad.** Alloy monta el socket de Docker y cAdvisor monta `/var/run` (sockets de Docker y containerd) y el sistema de archivos del host. El acceso a esos sockets equivale a ser `root` en el servidor: el montaje `:ro` no restringe las operaciones de la API. Ninguno de los dos publica puertos; aun así, comprometer cualquiera de ellos compromete el servidor.
